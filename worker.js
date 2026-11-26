@@ -26,8 +26,33 @@ async function tracks(url, env) {
     const j = await get(`https://api.deezer.com/${m[1]}/${m[2]}/tracks?limit=100`);
     return { tracks: (j.data || []).filter(x => x.preview).map(x => ({ title: x.title_short || x.title, artist: x.artist.name, preview: x.preview })) };
   }
+  const yt = url.match(/[?&]list=([\w-]+)/);
+  if (yt && /youtu(\.be|be\.com)/.test(url)) {
+    if (!env.YOUTUBE_KEY) throw new Error('ยังไม่ได้ตั้ง YOUTUBE_KEY ใน Worker');
+    const j = await get(`https://www.googleapis.com/youtube/v3/playlistItems?part=snippet&maxResults=45&playlistId=${yt[1]}&key=${env.YOUTUBE_KEY}`);
+    if (j.error) throw new Error('YouTube: ' + j.error.message);
+    // YouTube only gives titles, so match each one on Deezer to get a 30s preview
+    const clean = t => t.split('|')[0]
+      .replace(/\(.*?\)|\[.*?\]|【.*?】|[「」]/g, ' ')
+      .replace(/\b(official|mv|music video|lyrics?|lyric video|audio|hd|hq|4k|full version|creditless)\b/gi, ' ')
+      .replace(/\b(feat|ft)\.?.*$/i, ' ').replace(/\s+/g, ' ').trim();
+    const qs = (j.items || []).map(i => i.snippet)
+      .filter(s => s && s.title && !/^(Private|Deleted) video$/.test(s.title))
+      .map(s => {
+        const t = clean(s.title), ch = (s.videoOwnerChannelTitle || '').replace(/ - Topic$/, '');
+        return t.includes(' - ') || !ch ? t : `${ch} ${t}`;
+      });
+    const found = await Promise.all(qs.map(async q => {
+      try {
+        const d = (await get(`https://api.deezer.com/search?q=${encodeURIComponent(q)}&limit=1`)).data?.[0];
+        return d?.preview ? { title: d.title_short || d.title, artist: d.artist.name, preview: d.preview } : null;
+      } catch { return null; }
+    }));
+    const seen = new Set();
+    return { tracks: found.filter(t => t && !seen.has(t.preview) && seen.add(t.preview)) };
+  }
   m = url.match(/spotify\.com\/(?:intl-\w+\/)?(album|playlist)\/(\w+)/);
-  if (!m) throw new Error('รองรับลิงก์ Spotify หรือ Deezer (album / playlist)');
+  if (!m) throw new Error('รองรับลิงก์ YouTube playlist, Spotify หรือ Deezer (album / playlist)');
   const tr = await fetch('https://accounts.spotify.com/api/token', {
     method: 'POST',
     headers: { authorization: 'Basic ' + btoa(env.SPOTIFY_ID + ':' + env.SPOTIFY_SECRET), 'content-type': 'application/x-www-form-urlencoded' },
