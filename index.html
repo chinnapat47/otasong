@@ -1,0 +1,153 @@
+<!doctype html>
+<html lang="th">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Sliver — เดาเพลงจากเสียงสั้นๆ</title>
+<style>
+:root{--bg:#e9e6f7;--ink:#1b1340;--card:#fff;--mut:#6b6690;--hot:#ff6a3d;--ok:#12a77f;--line:#d3cdee}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 "Avenir Next","Noto Sans Thai",system-ui,sans-serif;padding:28px 16px;display:flex;justify-content:center}
+main{width:100%;max-width:500px}
+h1{font-size:34px;line-height:1.1;margin:0 0 6px;letter-spacing:-.03em;font-weight:800}
+.sub{color:var(--mut);margin:0 0 22px}
+.card{background:var(--card);border-radius:20px;padding:20px;margin-bottom:14px}
+label{display:block;font-size:14px;color:var(--mut);margin:12px 0 4px}
+input{width:100%;font:inherit;padding:12px 14px;border:2px solid var(--line);border-radius:12px;color:var(--ink);background:#fff}
+input:focus-visible,button:focus-visible{outline:3px solid var(--hot);outline-offset:2px}
+button{font:inherit;font-weight:700;border:0;border-radius:12px;padding:13px 18px;cursor:pointer;background:var(--ink);color:#fff;width:100%}
+button.g{background:#efecfb;color:var(--ink)}
+.row{display:flex;gap:10px;margin-top:12px}
+.st{color:var(--mut);margin-top:10px;min-height:24px}
+.bars{display:flex;align-items:flex-end;gap:8px;height:92px;margin:4px 0 8px}
+.bars i{flex:1;border-radius:8px;background:var(--line);transition:background .2s}
+.bars i.on{background:var(--hot)}
+.cap{display:flex;gap:8px;font-size:13px;color:var(--mut);text-align:center}.cap span{flex:1}
+.score{display:flex;justify-content:space-between;font-weight:700;margin-bottom:10px}
+ul{list-style:none;margin:6px 0 0;padding:0}
+li{padding:10px 12px;border-radius:10px;cursor:pointer}li:hover,li:focus-visible{background:#efecfb}
+li small{color:var(--mut)}
+.res{font-weight:700;min-height:28px;margin:10px 0 0}
+.res.ok{color:var(--ok)}
+[hidden]{display:none!important}
+@media (prefers-reduced-motion:reduce){*{transition:none!important}}
+</style>
+</head>
+<body>
+<main>
+<h1>Sliver</h1>
+<p class="sub">เดาเพลงจากเสียงแค่ 0.1 วินาที — ใช้อัลบั้มหรือเพลย์ลิสต์ของคุณเอง</p>
+
+<section id="setup" class="card">
+  <label for="src">ลิงก์อัลบั้ม / เพลย์ลิสต์ (Spotify หรือ Deezer)</label>
+  <input id="src" placeholder="https://open.spotify.com/album/…">
+  <label for="api">Worker URL</label>
+  <input id="api" placeholder="https://clip-guesser-api.xxx.workers.dev">
+  <div class="row"><button id="load">โหลดเพลง</button></div>
+  <div class="st" id="st" role="status"></div>
+</section>
+
+<section id="game" hidden>
+  <div class="card">
+    <div class="score"><span>คะแนน <span id="score">0</span></span><span>ติดต่อกัน <span id="streak">0</span></span></div>
+    <div class="bars" id="bars"></div>
+    <div class="cap"><span>0.1s</span><span>0.5s</span><span>2s</span><span>8s</span><span>15s</span></div>
+    <div class="row"><button id="play">▶ เล่น <span id="len">0.1s</span></button><button class="g" id="skip">ข้าม / ฟังเพิ่ม</button></div>
+    <div class="res" id="res" role="status"></div>
+  </div>
+  <div class="card" id="guessBox">
+    <input id="q" placeholder="พิมพ์ชื่อเพลง…" autocomplete="off" aria-label="ชื่อเพลง">
+    <ul id="sug"></ul>
+  </div>
+  <div class="row" id="nextBox" hidden><button id="next">เพลงถัดไป</button></div>
+</section>
+</main>
+
+<script>
+const $ = s => document.querySelector(s);
+const LV = [.1, .5, 2, 8, 15], PTS = [5, 4, 3, 2, 1];
+const norm = s => s.toLowerCase().replace(/\(.*?\)|\[.*?\]|[^\p{L}\p{N}]+/gu, ' ').trim();
+const name = t => `${t.title} — ${t.artist}`;
+let API = '', tracks = [], cur, lv = 0, score = 0, streak = 0, done = false, ctx;
+const bufs = new Map();
+
+$('#api').value = localStorage.api || '';
+$('#src').value = localStorage.src || '';
+
+$('#load').onclick = async () => {
+  API = $('#api').value.trim().replace(/\/$/, '');
+  localStorage.api = API; localStorage.src = $('#src').value;
+  $('#st').textContent = 'กำลังโหลดเพลง… (Spotify ใช้เวลาสักครู่)';
+  try {
+    const r = await fetch(`${API}/api/tracks?url=${encodeURIComponent($('#src').value.trim())}`);
+    const j = await r.json();
+    if (j.error) throw new Error(j.error);
+    tracks = j.tracks;
+    if (tracks.length < 4) throw new Error(`มีเพลงที่หาเสียงเจอแค่ ${tracks.length} เพลง ลองอัลบั้มอื่น`);
+    ctx = new (window.AudioContext || webkitAudioContext)();
+    $('#setup').hidden = true; $('#game').hidden = false;
+    next();
+  } catch (e) { $('#st').textContent = 'โหลดไม่สำเร็จ: ' + e.message; }
+};
+
+function getBuf(t) {
+  if (!bufs.has(t.preview))
+    bufs.set(t.preview, fetch(`${API}/api/audio?u=${encodeURIComponent(t.preview)}`).then(r => r.arrayBuffer()).then(a => ctx.decodeAudioData(a)));
+  return bufs.get(t.preview);
+}
+
+function next() {
+  cur = tracks[Math.random() * tracks.length | 0];
+  cur.off = null; lv = 0; done = false;
+  $('#q').value = ''; $('#sug').innerHTML = ''; $('#res').textContent = ''; $('#res').className = 'res';
+  getBuf(cur); render();
+}
+
+function render() {
+  $('#bars').innerHTML = LV.map((_, i) => `<i class="${i <= lv ? 'on' : ''}" style="height:${28 + i * 16}%"></i>`).join('');
+  $('#len').textContent = done ? 'เต็ม 30s' : LV[lv] + 's';
+  $('#score').textContent = score; $('#streak').textContent = streak;
+  $('#guessBox').hidden = done; $('#skip').hidden = done; $('#nextBox').hidden = !done;
+}
+
+$('#play').onclick = async () => {
+  await ctx.resume();
+  const b = await getBuf(cur);
+  if (cur.off == null) cur.off = Math.random() * Math.max(0, b.duration - 16);
+  const s = ctx.createBufferSource();
+  s.buffer = b; s.connect(ctx.destination);
+  s.start(0, done ? 0 : cur.off, done ? b.duration : LV[lv]);
+};
+
+function bump(msg) {
+  if (lv < 4) { lv++; $('#res').textContent = msg; render(); }
+  else { streak = 0; end('เฉลย: ' + name(cur), false); }
+}
+function end(msg, ok) { done = true; $('#res').textContent = msg; $('#res').className = 'res' + (ok ? ' ok' : ''); render(); }
+
+function guess(t) {
+  if (done) return;
+  $('#q').value = ''; $('#sug').innerHTML = '';
+  if (t === cur || norm(t.title) === norm(cur.title)) { score += PTS[lv]; streak++; end('ถูก! ' + name(cur), true); }
+  else bump('ไม่ใช่ ' + t.title + ' — ฟังเพิ่มอีกนิด');
+}
+
+$('#skip').onclick = () => bump('ฟังเพิ่มอีกนิด');
+$('#next').onclick = next;
+$('#q').oninput = e => {
+  const v = norm(e.target.value);
+  const hits = v ? tracks.filter(t => norm(t.title + ' ' + t.artist).includes(v)).slice(0, 6) : [];
+  $('#sug').innerHTML = '';
+  hits.forEach(t => {
+    const li = document.createElement('li');
+    li.tabIndex = 0;
+    li.innerHTML = `${t.title.replace(/</g, '&lt;')} <small>${t.artist.replace(/</g, '&lt;')}</small>`;
+    li.onclick = () => guess(t);
+    li.onkeydown = ev => ev.key === 'Enter' && guess(t);
+    $('#sug').append(li);
+  });
+};
+$('#q').onkeydown = e => { if (e.key === 'Enter' && $('#sug').firstChild) $('#sug').firstChild.click(); };
+</script>
+</body>
+</html>

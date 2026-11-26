@@ -1,0 +1,50 @@
+// Cloudflare Worker: playlist/album URL -> tracks with Deezer 30s previews, plus audio CORS proxy.
+// Secrets (only needed for Spotify links): wrangler secret put SPOTIFY_ID / SPOTIFY_SECRET
+const CORS = { 'access-control-allow-origin': '*' };
+const json = (o, status = 200) => new Response(JSON.stringify(o), { status, headers: { ...CORS, 'content-type': 'application/json' } });
+const get = async (u, h) => (await fetch(u, { headers: h })).json();
+
+export default {
+  async fetch(req, env) {
+    const u = new URL(req.url);
+    try {
+      if (u.pathname === '/api/tracks') return json(await tracks(u.searchParams.get('url') || '', env));
+      if (u.pathname === '/api/audio') {
+        const t = u.searchParams.get('u') || '';
+        if (!/^https:\/\/[\w.-]+\.dzcdn\.net\//.test(t)) return new Response('bad url', { status: 400, headers: CORS });
+        const r = await fetch(t);
+        return new Response(r.body, { headers: { ...CORS, 'content-type': 'audio/mpeg', 'cache-control': 'public, max-age=3600' } });
+      }
+      return new Response('not found', { status: 404, headers: CORS });
+    } catch (e) { return json({ error: String(e.message || e) }, 500); }
+  },
+};
+
+async function tracks(url, env) {
+  let m = url.match(/deezer\.com\/(?:\w+\/)?(album|playlist)\/(\d+)/);
+  if (m) {
+    const j = await get(`https://api.deezer.com/${m[1]}/${m[2]}/tracks?limit=100`);
+    return { tracks: (j.data || []).filter(x => x.preview).map(x => ({ title: x.title_short || x.title, artist: x.artist.name, preview: x.preview })) };
+  }
+  m = url.match(/spotify\.com\/(?:intl-\w+\/)?(album|playlist)\/(\w+)/);
+  if (!m) throw new Error('รองรับลิงก์ Spotify หรือ Deezer (album / playlist)');
+  const tr = await fetch('https://accounts.spotify.com/api/token', {
+    method: 'POST',
+    headers: { authorization: 'Basic ' + btoa(env.SPOTIFY_ID + ':' + env.SPOTIFY_SECRET), 'content-type': 'application/x-www-form-urlencoded' },
+    body: 'grant_type=client_credentials',
+  });
+  const tok = (await tr.json()).access_token;
+  if (!tok) throw new Error('Spotify auth ไม่ผ่าน เช็ก SPOTIFY_ID / SPOTIFY_SECRET');
+  const j = await get(`https://api.spotify.com/v1/${m[1]}s/${m[2]}/tracks?limit=40`, { authorization: 'Bearer ' + tok });
+  if (j.error) throw new Error('Spotify: ' + j.error.message);
+  const list = j.items.map(i => i.track || i).filter(Boolean).map(t => ({ title: t.name, artist: t.artists[0].name }));
+  // Spotify has no audio, so find each song's 30s preview on Deezer by artist + title
+  const out = await Promise.all(list.map(async t => {
+    try {
+      const q = encodeURIComponent(`artist:"${t.artist}" track:"${t.title}"`);
+      const d = (await get(`https://api.deezer.com/search?q=${q}&limit=1`)).data?.[0];
+      return d?.preview ? { ...t, preview: d.preview } : null;
+    } catch { return null; }
+  }));
+  return { tracks: out.filter(Boolean) };
+}
