@@ -35,9 +35,13 @@ async function tracks(url, env) {
   });
   const tok = (await tr.json()).access_token;
   if (!tok) throw new Error('Spotify auth ไม่ผ่าน เช็ก SPOTIFY_ID / SPOTIFY_SECRET');
-  const j = await get(`https://api.spotify.com/v1/${m[1]}s/${m[2]}/tracks?limit=40`, { authorization: 'Bearer ' + tok });
-  if (j.error) throw new Error('Spotify: ' + j.error.message);
-  const list = j.items.map(i => i.track || i).filter(Boolean).map(t => ({ title: t.name, artist: t.artists[0].name }));
+  const H = { authorization: 'Bearer ' + tok };
+  const base = `https://api.spotify.com/v1/${m[1]}s/${m[2]}`;
+  // Since Feb 2026 playlist contents moved from /tracks to /items; albums still use /tracks
+  let j = await get(`${base}/${m[1] === 'playlist' ? 'items' : 'tracks'}?limit=40`, H);
+  if (j.error && m[1] === 'playlist') j = await get(`${base}/tracks?limit=40`, H);
+  if (j.error) throw new Error(`Spotify ${j.error.status}: ${j.error.message}. แอปโหมด Development อาจถูกจำกัดการอ่านลิงก์นี้ ลองลิงก์ Deezer หรืออัลบั้มแทน`);
+  const list = j.items.map(i => i.item || i.track || i).filter(t => t && t.name && t.artists).map(t => ({ title: t.name, artist: t.artists[0].name }));
   // Spotify has no audio, so find each song's 30s preview on Deezer by artist + title
   const out = await Promise.all(list.map(async t => {
     try {
